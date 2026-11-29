@@ -422,11 +422,77 @@ class RuntimeEngine:
         self.registry._legacy_imported.add(state["thread_id"])
         return result
 
+    def build_full_report(self, state):
+        """Run the report pipeline end to end after the plan is approved."""
+        stored = self.db.get_trip(state["trip_id"])
+        trip = TripState.model_validate(
+            state.get("trip_state") or (stored.model_dump() if stored else {})
+        )
+        trip.user_id, trip.trip_id, trip.thread_id = (
+            state["user_id"], state["trip_id"], state["thread_id"],
+        )
+        sections = ["days", "hotel_regions", "transport", "budget"]
+        query = state.get("current_query") or ""
+        targets = list(trip.destinations or [])
+        data = (state.get("report_workspace") or {}).get("data") or {}
+        steps = []
+        if not data.get("region"):
+            steps.append(("route", {"request": query, "targets": targets}))
+        if not data.get("places"):
+            steps.append(("research", {"request": query, "sections": sections, "targets": targets}))
+        if not any(edge.get("options") for edge in data.get("transport") or []):
+            steps.append(("transport", {"sections": sections}))
+        if not data.get("days"):
+            steps.append(("schedule", {"sections": sections}))
+        if "hotel_regions" not in data:
+            steps.append(("hotels", {"sections": sections}))
+        steps.append(("render", {"request": "按已完成的往返交通与逐日安排生成 HTML 报告"}))
+        for operation, extra in steps:
+            try:
+                self.internal(state, trip, "itinerary_step", {"operation": operation, **extra})
+            except Exception as exc:  # noqa: BLE001 - keep the pipeline moving
+                self.event(state, "report.pipeline_step_failed",
+                           {"operation": operation, "error": str(exc)[:200]})
+        workspace = state.get("report_workspace") or {}
+        artifacts = workspace.get("artifacts") or {}
+        if not (workspace.get("rendered") and artifacts.get("html_path")):
+            data = workspace.get("data") or {}
+            self.event(state, "report.pipeline_result", {
+                "completed": workspace.get("completed"),
+                "places": len(data.get("places") or []),
+                "days": len(data.get("days") or []),
+                "hotel_regions": len(data.get("hotel_regions") or []),
+                "issues": (workspace.get("issues") or [])[-3:],
+            })
+            self.save(state, trip)
+            return None
+        return artifacts
+
     def model(self, state):
         self.gateway.usage_recorder = lambda record: self.event(state, "model.usage", record)
         current = dict(state)
         scope = state["request_scope"]
         feedback = state.get("delivery_feedback", {})
+        if scope.get("scenario") == "execute":
+            approval = state.get("plan_approval") or {}
+            workspace = state.get("report_workspace") or {}
+            if (approval.get("status") == "approved" and not workspace.get("rendered")
+                    and not approval.get("deterministic_attempted")):
+                state["plan_approval"] = {**approval, "deterministic_attempted": True}
+                self.save(state)
+                rendered = self.build_full_report(state)
+                if rendered:
+                    itinerary = build_itinerary(state)
+                    body = render_chat(itinerary) if itinerary is not None and itinerary.days else "已按批准的计划完成行程。"
+                    answer = f"{body}\n\n报告已生成并保存：`{rendered.get('html_path')}`"
+                    self.event(state, "report.deterministic_completed",
+                               {"html_path": rendered.get("html_path"), "version": rendered.get("version")})
+                    return self.finish(state, {}, answer, {
+                        "decision": "pass",
+                        "delivery_note": "确认后按固定流水线完成查询、排程与报告渲染。",
+                    })
+                self.event(state, "report.deterministic_failed", {})
+
         if state.get("export_source"):
             return self.export_existing(state)
         if scope.get("scenario") == "execute":
