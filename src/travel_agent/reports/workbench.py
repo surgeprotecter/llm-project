@@ -524,6 +524,16 @@ def report_operation(database, tools, gateway, renderer, trip, workspace, args, 
 
         planner.on_hotels = save_hotels
         stays = stays_for_days(planner, data["days"], data.get("transport", []))
+        stop_counts: dict[str, int] = {}
+        for day in data["days"]:
+            name = str(day.get("city") or "")
+            stop_counts[name] = stop_counts.get(name, 0) + len(day.get("stops") or [])
+        empty_stays = [g for g in stays if stop_counts.get(g["name"], 0) == 0]
+        if empty_stays:
+            planner.issues.extend(
+                f"{g['name']}当天没有已核验的游览点，跳过住宿检索。" for g in empty_stays
+            )
+            stays = [g for g in stays if stop_counts.get(g["name"], 0) > 0]
         pending_stays = [g for g in stays if (not targets or g["name"] in targets)
                          and not any(h.get("city") == g["name"] and h.get("checkin") == g["checkin"]
                                      and h.get("checkout") == g["checkout"] and h.get("hotels")

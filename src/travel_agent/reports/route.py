@@ -57,11 +57,42 @@ def calendar_cities(geo, contract, total_days):
     return cities
 
 
+def transit_origin_city(planner, cities):
+    """Drop the departure station city unless the user lists it as a destination."""
+    origin = str(getattr(planner.trip, "origin", "") or "").removesuffix("市").strip()
+    destinations = [
+        str(d).removesuffix("市").strip()
+        for d in (getattr(planner.trip, "destinations", None) or [])
+    ]
+    if not origin or len(cities) < 2 or origin in destinations:
+        return cities
+
+    def is_origin(city):
+        name = str(city.get("name") or "").removesuffix("市").strip()
+        return bool(name) and (
+            origin == name or origin.startswith(name) or name.startswith(origin)
+        )
+
+    kept = [c for c in cities if not is_origin(c)]
+    if not kept or len(kept) == len(cities):
+        return cities
+    extra = sum(int(c.get("days") or 0) for c in cities if is_origin(c))
+    first = next(i for i, c in enumerate(cities) if is_origin(c))
+    target = kept[min(first, len(kept) - 1)]
+    target["days"] = int(target.get("days") or 0) + extra
+    planner.issues.append(
+        f"{origin}只作为出发地，不计入停留城市；停留天数并入{target.get('name')}。"
+    )
+    return kept
+
+
 def resolve_route(planner, previous=None):
     old = previous or {}
     contract = getattr(planner, "route_contract", None)
     value = {
         "query": planner.query,
+        "origin": getattr(planner.trip, "origin", "") or "",
+        "destinations": list(getattr(planner.trip, "destinations", None) or []),
         "previous_route": {k: v for k, v in old.get("region", {}).items()
                            if k not in {"tradeoffs", "planning_notes"}},
         "available_capabilities": [x["name"] for x in planner.tools.capability_catalog()],
@@ -76,6 +107,7 @@ def resolve_route(planner, previous=None):
     geo = planner.ask(
         "为旅行建立唯一的城市停留计划。根据兴趣选择合理数量的城市，不追求去遍全国家。"
         "尊重明确指定城市及天数；城市按实际通行顺序排列，合计days等于总天数，含抵达和离境日。"
+        "origin只是出发/过境车站，不是停留城市，除非用户把该城市列在destinations里；不要把出发城市排成停留地。"
         "name保留用户正确的中文名称，query必须为英文或当地通行名称，aliases含其他中文和当地别名。"
         "修改时保留未要求移除的城市；考虑新增城市时先分析交通代价，在tradeoffs说明建议和取舍。"
         "提供了approved_route时，以该已批准的城市与天数约束为准。query是当前步骤的指令，即使只提到部分城市，"
@@ -122,7 +154,7 @@ def resolve_route(planner, previous=None):
         if not cities or any(n <= 0 for n in counts) or sum(counts) != planner.trip.duration_days:
             raise ValueError(f"系统路线分配尚未修复：生成{counts}，要求合计{planner.trip.duration_days}天；需重新分配，不能归因于用户输入。")
         geo.update(repaired)
-    geo["cities"] = cities
+    geo["cities"] = transit_origin_city(planner, cities)
     start_day = 1
     for city in cities:
         city_code = str(city.get("country_code") or code).upper()
