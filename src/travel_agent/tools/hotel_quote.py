@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,17 +37,41 @@ class HotelQuoteTool(TravelTool):
 
     def run(self, arguments):
         script = Path(__file__).resolve().parents[3] / "scripts" / "read_hotel_quote.cjs"
-        process = subprocess.run(
-            ["node", str(script)],
-            input=json.dumps(arguments),
-            capture_output=True,
-            text=True,
-            timeout=90,
-        )
-        data = json.loads(process.stdout)
+        base = Path(__file__).resolve().parents[3] / ".tmp"
+        pw_temp = base / "pw-temp"
+        home = base / "home"
+        pw_temp.mkdir(parents=True, exist_ok=True)
+        home.mkdir(parents=True, exist_ok=True)
+        env = {
+            **os.environ,
+            "TMP": str(pw_temp),
+            "TEMP": str(pw_temp),
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+        }
+        data = {}
+        process = None
+        for _attempt in range(2):
+            try:
+                process = subprocess.run(
+                    ["node", str(script)],
+                    input=json.dumps(arguments),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=150,
+                    env=env,
+                )
+                data = json.loads(process.stdout or "{}")
+                if process.returncode == 0 and not data.get("error"):
+                    break
+            except subprocess.TimeoutExpired:
+                process = None
+                data = {"error": "quote_reader_timeout"}
         now = datetime.now(UTC)
         return ToolResult(
-            success=process.returncode == 0 and not data.get("error"),
+            success=bool(process) and process.returncode == 0 and not data.get("error"),
             tool_name=self.spec.name,
             data=data,
             summary=data.get("title", data.get("error", "")),

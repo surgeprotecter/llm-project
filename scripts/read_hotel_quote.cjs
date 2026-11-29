@@ -61,12 +61,20 @@ process.stdin.on('end', async()=>{
   let browser;
   try {
     const args=JSON.parse(input);
-    const root=path.join(os.homedir(),'.npm','_npx');
-    const dirs=process.env.REPORT_BROWSER_MODULE ? [process.env.REPORT_BROWSER_MODULE] : fs.readdirSync(root).map(x=>path.join(root,x,'node_modules','patchright'));
+    const dirs=[];
+    if(process.env.REPORT_BROWSER_MODULE) dirs.push(process.env.REPORT_BROWSER_MODULE);
+    const roots=[path.join(os.homedir(),'.npm','_npx'),
+      process.env.LOCALAPPDATA?path.join(process.env.LOCALAPPDATA,'npm-cache','_npx'):'',
+      process.env.NPM_CONFIG_CACHE?path.join(process.env.NPM_CONFIG_CACHE,'_npx'):'',
+      path.join(__dirname,'..','.tmp','npm-cache','_npx')].filter(Boolean);
+    for(const root of roots){
+      try{ for(const x of fs.readdirSync(root)) dirs.push(path.join(root,x,'node_modules','patchright')); }catch(e){}
+    }
     const modulePath=dirs.find(x=>fs.existsSync(x));
     if(!modulePath) throw new Error('Booking browser runtime patchright is not installed');
     const {chromium}=require(modulePath);
-    browser=await chromium.launch({channel:'chrome',headless:true});
+    const endpoint=process.env.BOOKING_CDP_ENDPOINT;
+    browser=endpoint?await chromium.connectOverCDP(endpoint,{timeout:10000}):await chromium.launch({channel:'chrome',headless:true});
     const context=await browser.newContext({locale:'en-US',viewport:{width:1366,height:768},
       userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       extraHTTPHeaders:{'Accept-Language':'en-US,en;q=0.9'}});
