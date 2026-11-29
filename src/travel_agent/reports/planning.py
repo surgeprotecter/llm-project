@@ -422,7 +422,7 @@ class ResearchBase:
             self.issues.append("未获取可用的小红书正文，无法按正文证据生成完整景点安排。")
         return notes
 
-    def rail(self, origin, destination, when):
+    def rail(self, origin, destination, when, returning=False):
         options = []
         trains = []
         for from_station in _station_candidates(origin):
@@ -490,16 +490,32 @@ class ResearchBase:
                     "durationText": f"{departure}–{arrival} · {train.get('lishi', '')}",
                     "price": seat.get("price"),
                     "currency": "CNY",
-                    "price_basis": "二等座 / 人",
+                    "price_basis": f"{seat.get('seat_name') or '二等座'} / 人",
                     "seat_available": bool(seat),
                 }
             )
+        dated = [
+            item
+            for item in options
+            if str(item.get("start_date") or "")[:10] in ("", str(when)[:10])
+        ]
+        pool = dated or options
+        available = [item for item in pool if item.get("seat_available")]
+        pool = available or pool
+        window = ("15:00", "21:30") if returning else ("07:00", "12:00")
+        preferred = [
+            item
+            for item in pool
+            if str(item.get("departure_time") or "")[:5] >= window[0]
+            and str(item.get("departure_time") or "")[:5] <= window[1]
+        ]
+        ordered = preferred + [item for item in pool if item not in preferred]
         return {
             "type": "高铁",
             "origin": origin,
             "destination": destination,
             "date": when,
-            "options": options[:3],
+            "options": ordered[:3],
             "raw_summary": "未取得满足站点条件的高铁候选，需补查。" if not options else "",
             "url": "https://www.12306.cn/index/",
         }

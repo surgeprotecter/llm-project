@@ -29,7 +29,11 @@ def external_transport(planner, skeleton):
         first, last = planner.geo["cities"][0]["name"], planner.geo["cities"][-1]["name"]
         result = [planner.rail(planner.trip.origin, first, skeleton[0]["date"])]
         if last != planner.trip.origin:
-            result.append(planner.rail(last, planner.trip.origin, skeleton[-1]["date"]))
+            result.append(
+                planner.rail(
+                    last, planner.trip.origin, skeleton[-1]["date"], returning=True
+                )
+            )
     elif mode == "flight":
         # The route, not a keyword in a user message, decides transport capability.
         old_query = planner.query
@@ -69,12 +73,31 @@ def external_transport(planner, skeleton):
     return result
 
 
+_LOGISTICS_WORDS = (
+    "预算", "每晚", "往返", "高铁", "航班", "元", "按已确认计划", "执行", "住宿", "含", "对比推荐"
+)
+
+
+def _activity_issue(item):
+    """Only concrete sights/food should be reported as an unmatched approved experience."""
+    text = str(item).strip()
+    if not text or len(text) > 30:
+        return None
+    if any(word in text for word in _LOGISTICS_WORDS):
+        return None
+    return f"已确认体验尚缺可核验候选：{text}"
+
+
 def validate(planner, report):
     from travel_agent.reports.delivery import completeness_issues
 
     issues = [
         *getattr(planner, "unfulfilled_requests", []),
-        *(f"已确认体验尚缺可核验候选：{item}" for item in report.get("unfulfilled_activities", [])),
+        *[
+            issue
+            for issue in (_activity_issue(item) for item in report.get("unfulfilled_activities", []))
+            if issue
+        ],
         *completeness_issues(report),
     ]
     if planner.geo.get("entry_mode") != "none" and planner.trip.origin and not any(
@@ -156,7 +179,23 @@ def validate(planner, report):
     ceiling = planner.trip.budget.max_amount
     if ceiling is not None and report.get("budget", {}).get("low", 0) > ceiling:
         issues.append("当前估算下限已经超过用户明确的预算上限，需要降低酒店/交通等费用或调整行程。")
-    return {"passed": not issues, "issues": list(dict.fromkeys(issues))}
+    unique = list(dict.fromkeys(issues))
+    soft_markers = (
+        "已确认体验尚缺",
+        "未取得计价范围明确的报价",
+        "整日只有短暂停留",
+        "最后一天只剩赶车时间",
+        "缺少可用住宿候选",
+        "住宿候选未覆盖实际需要的夜晚",
+    )
+    soft = [item for item in unique if any(marker in item for marker in soft_markers)]
+    blocking = [item for item in unique if item not in soft]
+    return {
+        "passed": not blocking,
+        "issues": unique,
+        "blocking": blocking,
+        "soft": soft,
+    }
 
 
 def route_takeaways(report):
