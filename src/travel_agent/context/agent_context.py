@@ -49,6 +49,16 @@ def project(value, *, depth=0, limit=8, text_limit=900):
     return value
 
 
+def _web_rows(rows):
+    """Only web-search results carry title/url; map geocodes carry coordinates."""
+    first = next((row for row in rows if isinstance(row, dict)), None)
+    if not first:
+        return False
+    return bool(first.get("url")) or (
+        bool(first.get("title")) and not first.get("location")
+    )
+
+
 def tool_view(value, limit=5, text_limit=650):
     """A bounded overview, with complete price records and retrievable provenance."""
     from travel_agent.tools.normalization import rail_text_records
@@ -66,7 +76,7 @@ def tool_view(value, limit=5, text_limit=650):
     if trains:
         return {"train_count": len(trains), "trains": trains[:limit],
                 "preview_only": len(trains) > limit}
-    if isinstance(value, dict) and isinstance(value.get("results"), list):
+    if isinstance(value, dict) and isinstance(value.get("results"), list) and _web_rows(value["results"]):
         rows = value["results"]
         return {"results": [
             {"title": r.get("title"), "url": r.get("url"),
